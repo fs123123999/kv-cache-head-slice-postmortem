@@ -16,6 +16,7 @@ import argparse
 import datetime
 import glob
 import json
+import math
 import os
 import re
 import sys
@@ -54,7 +55,7 @@ def first_num(d, keys):
         return None
     for k in keys:
         v = d.get(k)
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
             return int(v)
     return None
 
@@ -147,7 +148,10 @@ def main():
                 if cr is not None:
                     cache_field_rows += 1
                 cr_val = cr if cr is not None else 0
-                t = parse_ts(o.get("timestamp") or o.get("ts"))
+                ts_raw = o.get("timestamp")
+                if ts_raw is None:
+                    ts_raw = o.get("ts")
+                t = parse_ts(ts_raw)
                 if t is None:
                     # Do not overwrite `prev` with a missing timestamp (avoids blinding next turn)
                     continue

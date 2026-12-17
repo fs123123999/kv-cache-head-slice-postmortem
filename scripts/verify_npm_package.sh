@@ -26,7 +26,7 @@ node -e '
     process.exit(1);
   }
   const s = fs.readFileSync(target, "utf8");
-  const m = s.match(/function\s+resolveSessionMaxItems\([^)]*process\.env\.CODEBUDDY_SESSION_MAX_ITEMS\s*,\s*\w+\s*=\s*([A-Za-z0-9_$]+)\)/);
+  const m = s.match(/function\s+resolveSessionMaxItems\([^)]*process\.env\.CODEBUDDY_SESSION_MAX_ITEMS\s*,\s*[A-Za-z0-9_$]+\s*=\s*([A-Za-z0-9_$]+)\)/);
   if (!m) {
     console.error("ERROR: resolveSessionMaxItems signature not found");
     process.exit(1);
@@ -34,7 +34,7 @@ node -e '
   const capVar = m[1], i = m.index;
   const up = s.slice(Math.max(0, i - 4000), i);
   const esc = capVar.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp("(?<![A-Za-z0-9_$])" + esc + "\\s*=\\s*[^,;}\\n]+", "g");
+  const re = new RegExp("(?<![A-Za-z0-9_$])" + esc + "\\s*=(?![=>])\\s*[^,;}\\n]+", "g");
   const defs = [...up.matchAll(re)];
   if (!defs.length) {
     console.error("ERROR: definition for default cap variable not found:", capVar);

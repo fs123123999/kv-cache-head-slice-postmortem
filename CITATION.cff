@@ -6,9 +6,10 @@ authors:
   - name: "fs123123999"
     website: "https://github.com/fs123123999"
 version: "1.0.0"
-date-released: "2026-12-17"
+date-released: 2026-12-17
 license: MIT
 repository-code: "https://github.com/fs123123999/kv-cache-head-slice-postmortem"
+url: "https://github.com/fs123123999/kv-cache-head-slice-postmortem"
 keywords:
   - kv-cache
   - prefix-caching
@@ -18,10 +19,3 @@ keywords:
   - deepseek
   - context-compaction
   - postmortem
-preferred-citation:
-  type: report
-  title: "WorkBuddy / CodeBuddy CLI: How a 1,000-Item JSONL Loader Busts 99.8%-Hit LLM KV-Cache Prefixes"
-  authors:
-    - name: "fs123123999"
-  year: 2026
-  url: "https://github.com/fs123123999/kv-cache-head-slice-postmortem"

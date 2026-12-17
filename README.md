@@ -2,15 +2,15 @@ English | [简体中文](./README.zh-CN.md)
 
 # WorkBuddy / CodeBuddy CLI: How a 1,000-Item JSONL Loader Busts 99.8%-Hit LLM KV-Cache Prefixes
 
-> **TL;DR**: In **WorkBuddy Desktop (`v5.12.1–v5.13.1`)** and **CodeBuddy CLI (`@tencent-ai/codebuddy-code` `v2.190.0–v2.191.3`)**, reloading a session over `1,000` JSONL lines slices off the oldest turn(s) (`CODEBUDDY_SESSION_MAX_ITEMS=1000`), invalidating 90%–99.8% of downstream prompt KV-cache prefixes and structurally starving `810K–920K` auto-compaction. Combined with sub-10s backend cache collapses (`512`-token floor), single-step credit spend spikes **32x–45x** without any UI alert. **Fastest fix**: `/compact` before `200K–250K` tokens (~800 lines) and raise `CODEBUDDY_SESSION_MAX_ITEMS=10000` via shell env or `settings.json`.
+> **TL;DR**: In **WorkBuddy Desktop (`v5.12.1–v5.13.1`)** and **CodeBuddy CLI (`@tencent-ai/codebuddy-code` `v2.190.0–v2.191.3`)** calling DeepSeek long-context endpoints, reloading a session over `1,000` JSONL lines slices off the oldest turn(s) (`CODEBUDDY_SESSION_MAX_ITEMS=1000`), invalidating 90%–99.8% of downstream prompt KV-cache prefixes and structurally starving `810K–920K` auto-compaction. Combined with sub-10s backend cache collapses (`512`-token floor), single-step credit spend spikes **32x–45x** without any UI alert. **Fastest fix**: `/compact` before `200K–250K` tokens (~800 lines) and raise `CODEBUDDY_SESSION_MAX_ITEMS=10000` via shell env or `settings.json`.
 
-**Contents**: [Summary](#summary) · [1. Sub-Minute Proofs](#1-two-distinct-failure-signatures-with-sub-minute-hot-state-proofs) · [2. Four-Window Telemetry](#2-prefix-cache-asymmetry--four-window-telemetry-breakdown) · [3. Root Cause](#3-root-cause-of-a2-line-count-head-slicing--compaction-starvation) · [4. Observational Pair](#4-same-machine-post-hoc-observational-pair-n--1-l915-vs-l2051) · [5. Backend B1 & Timeline](#5-backend-b1-pattern--disclosure-timeline) · [6. Workarounds & Takeaways](#6-practical-takeaways) · [Fact Sheet](#fact-sheet) · [FAQ](#quick-diagnostic-reference-faq) · [Disclosure](#methodology--disclosure) · [Appendix](#appendix-independent-verification)
+**Contents**: [Summary](#summary) · [1. Sub-Minute Proofs](#1-two-distinct-failure-signatures-with-sub-minute-hot-state-proofs) · [2. Four-Window Telemetry](#2-prefix-cache-asymmetry--four-window-telemetry-breakdown) · [3. Root Cause](#3-root-cause-of-a2-line-count-head-slicing--compaction-starvation) · [4. Observational Pair](#4-same-machine-post-hoc-observational-pair-n--1-l915-vs-l2051) · [5. Backend B1 & Timeline](#5-backend-b1-pattern--disclosure-timeline) · [6. Workarounds & Takeaways](#6-practical-takeaways) · [Fact Sheet](#fact-sheet) · [FAQ](#quick-diagnostic-reference-faq) · [Disclosure](#methodology--disclosure) · [Appendix](#appendix-independent-verification) · [Citation](#citation)
 
 ---
 
 ## Summary
 
-In long-context coding agents backed by prefix-cached LLMs, a subtle mismatch between disk-persistence loading and token-based compaction can silently invalidate 99%+ of the KV-cache and multiply per-turn API spend by **32x–45x** (measured single-step range: `32.3x–45.2x`; theoretical ceiling ~`50x` from `30:1–50:1` uncached/cached pricing; the `55.9x` figure in [Section 4](#4-same-machine-post-hoc-observational-pair-n--1-l915-vs-l2051) is a cross-session comparison against healthy Session A).
+In long-context coding agents backed by prefix-cached LLMs, a subtle mismatch between disk-persistence loading and token-based compaction can silently invalidate 99%+ of the KV-cache and multiply per-turn spend by **32x–45x** under this platform's credit-billing schedule (measured single-step range: `32.3x–45.2x`; theoretical ceiling ~`50x` from the observed `~30:1–50:1` uncached/cached credit weighting; the `55.9x` figure in [Section 4](#4-same-machine-post-hoc-observational-pair-n--1-l915-vs-l2051) is a cross-session comparison against healthy Session A).
 
 While running long-horizon engineering tasks over ~6 weeks on a 1M-context coding agent stack (WorkBuddy Desktop `v5.12.1–v5.13.1` and [`@tencent-ai/codebuddy-code`](https://www.npmjs.com/package/@tencent-ai/codebuddy-code) CLI `v2.190.0–v2.191.3`, calling DeepSeek long-context endpoints reported in local usage telemetry as `DeepSeek-V4.1-Flash` / `DeepSeek-V4.1-Flash-1214`), I observed these exact single-step credit spikes despite continuous conversation within the same session, unchanged system prompts, and short inter-turn intervals.
 
@@ -53,7 +53,7 @@ In an earlier `DeepSeek-V4.1-Flash-1214` run (`2026-12-15 23:38:05 UTC+8`), the 
 
 ## 2. Prefix-Cache Asymmetry & Four-Window Telemetry Breakdown
 
-Modern LLM APIs with prefix caching (e.g., RadixAttention / automatic KV-cache reuse) exhibit steep price asymmetry between uncached input tokens and cached read tokens, commonly 30:1 to 50:1 (higher during peak multipliers). At `500K` context with `99.8%` prefix reuse, a single step costs fractions of a credit (`~0.35–0.76`); if that prefix misses cache, recomputing the full prefill multiplies single-step billing by `32x–45x` in measured sessions.
+Modern LLM APIs with prefix caching (e.g., RadixAttention / automatic KV-cache reuse) already price uncached input tokens `4x–10x` higher than cached reads on direct endpoints; under this platform's long-context credit-billing schedule, the effective uncached-to-cached credit asymmetry is even steeper—roughly `30:1` to `50:1` (higher during peak multipliers). At `500K` context with `99.8%` prefix reuse, a single step costs fractions of a credit (`~0.35–0.76`); if that prefix misses cache, recomputing the full prefill multiplies single-step billing by `32x–45x` in measured sessions.
 
 **Key takeaway across 6 weeks of logs**: After upgrading to `v5.12.1`, A2 events jumped **39.9x** (or **37.8x** under a strict `<5 min` filter); across `16,157` calls in the 14-day dual-client window, A2 and B1 invalidated **`228M` cached tokens**, accounting for **`46.5%–55.1%`** of estimated credit spend (strict `<5 min` lower bound: **`42.7%`**).
 
@@ -63,7 +63,7 @@ To avoid conflating measurement periods, the table below separates all four dist
 | :--- | :--- | :--- | :--- | :--- |
 | Pre-upgrade baseline | `11-07 18:26 ~ 11-27 16:07` *(11-03~11-07 had 0 events; conservative 20d from first event)* | `20d` (`19.90d`) | WorkBuddy `v5.11.x` | A2: `24` (`1.2/day`; strict `<5m`: `17` / `0.85/day`), avg `~222K` (sum `5.32M`) |
 | Post-`v5.12.1` 8-day surge | `11-27 16:08 ~ 12-05 22:59` | `8d` (`8.29d`) | WorkBuddy `v5.12.1–v5.12.3` | A2: `383` (`47.9/day`, **39.9x**; strict `<5m`: `257` / `32.1/day`, **37.8x**), avg `~322K` (sum `123.3M`), in-window peak `611,584` (`12-05 22:59`) |
-| 14-day dual-client window | `11-28 00:00 ~ 12-11 15:08` | `14d` | WorkBuddy `v5.12.1–5.13.1` + CLI `v2.190.0–2.191.0` (incl. `367` Pro) | `16,157` DeepSeek calls; `623` A2 (`212.1M`) + `60` B1 (`15.9M`) = `227,978,112` (`~228M` tokens); abnormal share `46.5%–55.1%` of `19,010.3` est. credits (strict `<5m` lower bound: `42.7%`) |
+| 14-day dual-client window | `11-28 00:00 ~ 12-11 15:08` | `14d` | WorkBuddy `v5.12.1–5.13.1` + CLI `v2.190.0–2.191.0` (incl. `367` `deepseek-v4-pro` calls) | `16,157` DeepSeek calls; `623` A2 (`212.1M`) + `60` B1 (`15.9M`) = `227,978,112` (`~228M` tokens); abnormal share `46.5%–55.1%` of `19,010.3` est. credits (strict `<5m` lower bound: `42.7%`) |
 | Subsequent record peaks | `12-15 18:56 ~ 12-16 06:09` | — | CLI `v2.191.1` + `DeepSeek-V4.1-Flash-1214` | Single-step all-time peaks: `745,984` (A2, `12-16 05:27`) and `670,208` (B1, `12-15 23:38`) |
 
 *Accounting notes*:
@@ -157,7 +157,6 @@ Communication timeline (from my own support ticket and email records; no raw mes
    $env:CODEBUDDY_SESSION_MAX_ITEMS = "10000"
    ```
    ```json
-   // settings.json (per public environment-variable documentation)
    {
      "env": {
        "CODEBUDDY_SESSION_MAX_ITEMS": "10000"
@@ -194,13 +193,13 @@ Communication timeline (from my own support ticket and email records; no raw mes
 ## Quick Diagnostic Reference (FAQ)
 
 **1. Why do WorkBuddy or CodeBuddy CLI credits burn unexpectedly fast in long sessions?**
-Two coupled mechanisms repeatedly break prompt KV-cache reuse without UI warnings: (1) once a local `.jsonl` session exceeds 1,000 items, any reload/resume drops the earliest turn(s) while keeping the system header (`CODEBUDDY_SESSION_MAX_ITEMS = 1000`), invalidating 90%–99.8% of downstream cached tokens and starving token-based auto-compaction (`810K–920K`); (2) backend cache collapses (`B1`) periodically drop hot-state `<10s` monotonic turns to `512` cached tokens before rebounding on the next turn. Because uncached input costs 30x–50x more than cached reads, each miss multiplies single-step credit spend by `32x–45x`.
+Two coupled mechanisms repeatedly break prompt KV-cache reuse without UI warnings: (1) once a local `.jsonl` session exceeds 1,000 items, any reload/resume drops the earliest turn(s) while keeping the system header (`CODEBUDDY_SESSION_MAX_ITEMS = 1000`), invalidating 90%–99.8% of downstream cached tokens and starving token-based auto-compaction (`810K–920K`); (2) backend cache collapses (`B1`) periodically drop hot-state `<10s` monotonic turns to `512` cached tokens before rebounding on the next turn. Under this platform's credit-billing schedule (`~30:1–50:1` uncached vs. cached weighting, vs. `4:1–10:1` on typical direct LLM APIs), each miss multiplies single-step credit spend by `32x–45x`.
 
 **2. Is the 1,000-line truncation in WorkBuddy / CodeBuddy documented?**
 Yes. Tencent Cloud's public WorkBuddy Enterprise / CodeBuddy environment-variable documentation explicitly describes `CODEBUDDY_SESSION_MAX_ITEMS` (default `1000`), stating that `session/load` stops reading JSONL history in reverse once the threshold is hit at a `user` message, and that larger values can be configured via environment variables or `settings.json`. However, the documentation does not warn that front-end slicing invalidates LLM prefix caches or prevents high-threshold token compaction from triggering.
 
-**3. Why does `cache_read_input_tokens` drop to exactly `512` instead of `0` during B1 events?**
-In DeepSeek prefix-cached endpoints, the initial static system prefix (aligned to 64-token KV-cache blocks) occupies a shared base prefix bucket (`512` tokens here). Dropping from `487,168` (`99.84%`) to `512` (`0.10%`) means ~99.9% of the session-specific conversation KV-cache missed completely, forcing a near-full prefill recomputation.
+**3. Why does `cache_read_input_tokens` drop to `512` during B1 events (whereas A2 retains ~22.5K–26.9K)?**
+In A2, the request remains on the same warm cache pool, so the entire session-specific system header (workspace instructions + tool schemas, `~22.5K–26.9K` tokens) still hits cache up to the sliced first user turn. In B1, dropping from `487,168` (`99.84%`) down to `512` (`8 × 64`-token blocks, `0.10%`) is consistent with landing on a cold pool that shares only a minimal global static preamble before session-specific instructions—effectively a ~99.9% cache miss forcing near-full prefill recomputation.
 
 **4. Why didn't setting `CODEBUDDY_CONTEXT_WINDOW=900000` and `CODEBUDDY_AUTO_COMPACT_WINDOW=900000` stop the issue?**
 Because A2 head-slicing occurs inside `SessionStore` disk deserialization (`readLinesFromEnd`), completely independent of token-window or compaction settings. Worse, in tool-dense sessions, capping deserialization at `1,000` JSONL items traps loaded tokens around `350K–550K`, structurally starving the `810K–920K` auto-compaction trigger so it never fires.
@@ -239,12 +238,12 @@ tar -xzf "$TMP/$TGZ" -C "$TMP"
 node -e '
   const fs = require("fs");
   const s = fs.readFileSync(process.argv[1] + "/package/dist/codebuddy-headless.js", "utf8");
-  const m = s.match(/function\s+resolveSessionMaxItems\([^)]*process\.env\.CODEBUDDY_SESSION_MAX_ITEMS\s*,\s*\w+\s*=\s*([A-Za-z0-9_$]+)\)/);
+  const m = s.match(/function\s+resolveSessionMaxItems\([^)]*process\.env\.CODEBUDDY_SESSION_MAX_ITEMS\s*,\s*[A-Za-z0-9_$]+\s*=\s*([A-Za-z0-9_$]+)\)/);
   if (!m) { console.error("resolveSessionMaxItems not found"); process.exit(1); }
   const capVar = m[1], i = m.index;
   const up = s.slice(Math.max(0, i - 4000), i);
   const esc = capVar.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const defs = [...up.matchAll(new RegExp("(?<![A-Za-z0-9_$])" + esc + "\\s*=\\s*[^,;}\\n]+", "g"))];
+  const defs = [...up.matchAll(new RegExp("(?<![A-Za-z0-9_$])" + esc + "\\s*=(?![=>])\\s*[^,;}\\n]+", "g"))];
   const j = s.indexOf("readLinesFromEnd");
   if (!defs.length || j < 0) { console.error("cap def or readLinesFromEnd missing"); process.exit(1); }
   console.log("[1] default cap:", capVar, "->", defs.at(-1)[0]);
@@ -252,13 +251,13 @@ node -e '
   console.log("[3] stop condition:", s.slice(Math.max(0, j - 220), j + 80));
 ' "$TMP"
 ```
-*(Windows PowerShell 5.1 strips nested quotes in `node -e '...'`; use Git Bash / WSL or run [scripts/verify_npm_package.sh](./scripts/verify_npm_package.sh). `CODEBUDDY_CONTEXT_WINDOW` and `CODEBUDDY_AUTO_COMPACT_WINDOW` can be verified similarly via `grep`.)*
+*(Windows PowerShell 5.1 strips nested quotes in `node -e '...'`; use Git Bash / WSL or run `bash scripts/verify_npm_package.sh` from [scripts/verify_npm_package.sh](./scripts/verify_npm_package.sh). `CODEBUDDY_CONTEXT_WINDOW` and `CODEBUDDY_AUTO_COMPACT_WINDOW` can be verified similarly via `grep`.)*
 
 ### 2. Read-Only Self-Check on Your Own Local `.jsonl` Sessions
-*(Standalone CLI version with `--model` filter, custom path support, and `OSError` lock safety is in [scripts/check_local_jsonl.py](./scripts/check_local_jsonl.py).)*
+*(Standalone CLI version with `--model` filter, custom path support, and `OSError` lock safety is in [scripts/check_local_jsonl.py](./scripts/check_local_jsonl.py) — run via `python3 scripts/check_local_jsonl.py`.)*
 
 ```python
-import datetime, glob, json, os, re, sys
+import datetime, glob, json, math, os, re, sys
 
 def parse_ts(v):
     if isinstance(v, bool): return None
@@ -278,7 +277,7 @@ def first_num(d, keys):
     if not isinstance(d, dict): return None
     for k in keys:
         v = d.get(k)
-        if isinstance(v, (int, float)) and not isinstance(v, bool): return int(v)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v): return int(v)
     return None
 
 roots = [os.path.expanduser(p) for p in ("~/.workbuddy/projects", "~/.codebuddy/projects")]
@@ -307,15 +306,33 @@ for r in roots:
                     cr = first_num(u["prompt_tokens_details"], ("cached_tokens",))
                 if cr is not None: cache_rows += 1
                 cr_val = cr if cr is not None else 0
-                t = parse_ts(o.get("timestamp") or o.get("ts"))
+                ts_raw = o.get("timestamp")
+                t = parse_ts(ts_raw if ts_raw is not None else o.get("ts"))
                 if t is None: continue  # never overwrite prev with missing timestamp
                 valid_ts += 1
                 if prev and prev[1] >= 50000 and (prev[1] - cr_val) >= 50000 and (cr_val / inp) < 0.35:
                     dt, ratio = t - prev[2], inp / max(1, prev[0])
                     if ratio >= 1.0 and 0 <= dt < 300: b1 += 1; lost += (prev[1] - cr_val)
+                    # 0.70–1.0 band excludes normal summary compactions (<0.70); primary A2 cases sit near 0.91–0.94
                     elif 0.70 <= ratio < 1.0 and 0 <= dt < 300: a2 += 1; lost += (prev[1] - cr_val)
                 prev = (inp, cr_val, t)
 if scanned_usage == 0 or valid_ts == 0 or cache_rows == 0:
     sys.exit(f"INCONCLUSIVE: usage={scanned_usage}, valid_ts={valid_ts}, cache_rows={cache_rows}")
 print(f"Scanned usage rows={scanned_usage:,} | Hot-state (<5m): A2={a2}, B1={b1}, lost_cache={lost:,} tokens")
+```
+
+---
+
+## Citation
+
+Machine-readable citation metadata is available in [CITATION.cff](./CITATION.cff) (or via GitHub's **Cite this repository** button):
+
+```bibtex
+@techreport{fs123123999_2026_kvcache_postmortem,
+  author = {fs123123999},
+  title  = {WorkBuddy / CodeBuddy CLI: How a 1,000-Item JSONL Loader Busts 99.8\%-Hit LLM KV-Cache Prefixes},
+  year   = {2026},
+  month  = dec,
+  url    = {https://github.com/fs123123999/kv-cache-head-slice-postmortem}
+}
 ```

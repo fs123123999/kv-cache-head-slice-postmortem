@@ -1,0 +1,18 @@
+# kv-cache-head-slice-postmortem
+
+> Technical postmortem: why WorkBuddy Desktop & CodeBuddy CLI (`@tencent-ai/codebuddy-code`) burn 32x–45x credits in long-context sessions.
+> Client defect A2: `CODEBUDDY_SESSION_MAX_ITEMS=1000` (documented in Tencent Cloud's public WorkBuddy Enterprise / CodeBuddy environment-variable docs) head-slices the oldest JSONL turns on disk reload (`session/load`), invalidating 90%–99.8% of downstream LLM KV-cache prefixes and structurally starving token-based auto-compaction (`810K–920K` threshold vs. `350K–550K` effective loaded context).
+> Backend defect B1: hot-state (`<10s`) monotonic-input turns periodically collapse to `512` cached tokens and rebound to `99.9%` on the next turn (consistent with stateless routing across isolated KV-cache pools and/or intermittent self-hosted cache eviction).
+> Evidence: 6-week observational telemetry (`16,157` DeepSeek calls in the 14-day dual-client window; `623` A2 + `60` B1 events; `228M` cached tokens invalidated; `46.5%–55.1%` of `19,010.3` estimated credits; strict `<5m` lower bound `42.7%`).
+
+## Documentation
+- [README (English)](https://github.com/fs123123999/kv-cache-head-slice-postmortem/blob/main/README.md): Full engineering postmortem, Fact Sheet, four-window telemetry, workarounds, and 8-question FAQ
+- [README (简体中文)](https://github.com/fs123123999/kv-cache-head-slice-postmortem/blob/main/README.zh-CN.md): 中文完整排查实录、四窗核算表、立即可用止损方案与常见问题速查
+
+## Independent Verification Scripts
+- [scripts/verify_npm_package.sh](https://github.com/fs123123999/kv-cache-head-slice-postmortem/blob/main/scripts/verify_npm_package.sh): Verify `CODEBUDDY_SESSION_MAX_ITEMS=1000` and `readLinesFromEnd` in `@tencent-ai/codebuddy-code` (fail-closed, `$`-identifier safe)
+- [scripts/check_local_jsonl.py](https://github.com/fs123123999/kv-cache-head-slice-postmortem/blob/main/scripts/check_local_jsonl.py): Read-only scan of local `~/.workbuddy` / `~/.codebuddy` JSONL logs for hot-state (`<5m`) A2/B1 drops
+
+## Evidence Charts
+- [Figure 1 — Hot-state A2 (44.6s) vs. B1 (9.6s)](https://github.com/fs123123999/kv-cache-head-slice-postmortem/blob/main/charts/fig01_hotstate_a2_44s_and_b1_9s_en.png)
+- [Figure 2 — Same-machine observational pair (L915 vs. L2051)](https://github.com/fs123123999/kv-cache-head-slice-postmortem/blob/main/charts/fig02_observational_pair_l915_vs_l2051_en.png)

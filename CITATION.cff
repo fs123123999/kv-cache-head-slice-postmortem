@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you reference this postmortem or its verification scripts, please cite it as below."
+title: "WorkBuddy / CodeBuddy CLI: How a 1,000-Item JSONL Loader Busts 99.8%-Hit LLM KV-Cache Prefixes"
+type: report
+authors:
+  - alias: "fs123123999"
+    name: "fs123123999"
+version: "1.0.0"
+date-released: "2026-12-17"
+license: MIT
+repository-code: "https://github.com/fs123123999/kv-cache-head-slice-postmortem"
+keywords:
+  - kv-cache
+  - prefix-caching
+  - prompt-caching
+  - workbuddy
+  - codebuddy
+  - deepseek
+  - context-compaction
+  - postmortem
